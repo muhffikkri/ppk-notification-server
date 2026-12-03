@@ -145,7 +145,9 @@ export function paymentEvents(before, after) {
     typeof after.studentId !== "string" ||
     !after.studentId ||
     after.studentId.includes("/") ||
-    !["success", "failed"].includes(after.status)
+    !["success", "failed"].includes(after.status) ||
+    // Praktikan sudah menerima "denda dibebaskan"; pembatalan tidak dikabarkan lagi.
+    after.failureReason === "fine_waived"
   )
     return [];
   return [

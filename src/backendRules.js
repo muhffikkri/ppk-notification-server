@@ -144,26 +144,6 @@ function validateQrCheckIn({
   return { ok: true, distanceMeters: Math.round(distance) };
 }
 
-function midtransAuth(serverKey) {
-  return "Basic " + Buffer.from(serverKey + ":").toString("base64");
-}
-
-function midtransSignature(orderId, statusCode, grossAmount, serverKey) {
-  return createHash("sha512")
-    .update(String(orderId) + String(statusCode) + String(grossAmount) + String(serverKey))
-    .digest("hex");
-}
-
-function mapMidtransStatus(payload) {
-  const tx = String(payload.transaction_status || "");
-  const fraud = String(payload.fraud_status || "");
-  if (tx === "capture") return fraud === "accept" ? "success" : "pending";
-  if (tx === "settlement") return "success";
-  if (tx === "pending") return "pending";
-  if (["deny", "cancel", "expire", "failure"].includes(tx)) return "failed";
-  return "pending";
-}
-
 const finiteOrNull = (value) => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string" && value.trim()) {
@@ -182,9 +162,6 @@ export {
   haversineMeters,
   isLeaveBlockingCheckIn,
   issueQrToken,
-  mapMidtransStatus,
-  midtransAuth,
-  midtransSignature,
   qrSlot,
   text,
   validateQrCheckIn,

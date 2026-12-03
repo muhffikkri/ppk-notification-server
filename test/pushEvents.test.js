@@ -103,6 +103,13 @@ test("paymentEvents hanya untuk perubahan status success/failed", () => {
     { type: "payment_failed", fineId: "f1", recipients: ["student1"] },
   ]);
   assert.deepEqual(paymentEvents(after, after), []);
+  assert.deepEqual(
+    paymentEvents(
+      { ...after, status: "pending" },
+      { ...after, status: "failed", failureReason: "fine_waived" },
+    ),
+    [],
+  );
 });
 
 test("inboxEntries memakai ID deterministik dan isi lengkap per event", () => {

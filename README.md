@@ -19,7 +19,7 @@ Server memantau perubahan Firestore, menulis inbox untuk semua kejadian yang rel
 | `fine_issued` | `fines/{id}` | denda baru `unpaid` | praktikan pemilik denda |
 | `fine_waived` | `fines/{id}` | `unpaid` -> `waived` | praktikan pemilik denda |
 | `payment_success` | aksi checkout/webhook Midtrans | pembayaran denda sukses | praktikan pemilik denda |
-| `payment_failed` | aksi checkout/webhook Midtrans | pembayaran denda gagal/perlu tindakan | praktikan pemilik denda |
+| `payment_failed` | aksi checkout/webhook Midtrans | pembayaran denda gagal atau kedaluwarsa (tidak dikirim bila transaksi dibatalkan karena denda dibebaskan) | praktikan pemilik denda |
 
 Listener Firestore sengaja dibatasi agar initial snapshot tidak membaca seluruh riwayat:
 
@@ -52,7 +52,8 @@ Variabel lingkungan:
 | `QUEUE_INTERVAL_MS` | tidak | interval pemrosesan antrean, default `60000` |
 | `SESSION_CLOSE_INTERVAL_MS` | tidak | interval auto-close sesi `open` setelah `endsAt + 10 menit`, default `60000` |
 | `ATTENDANCE_QR_SECRET` | ya di produksi | rahasia HMAC QR presensi; tanpa ini token gugur saat restart |
-| `MIDTRANS_SERVER_KEY` | ya untuk denda | kunci server Midtrans untuk checkout dan verifikasi webhook |
+| `MIDTRANS_SERVER_KEY` | ya untuk denda | kunci server Midtrans Sandbox (`SB-Mid-server-…`) untuk checkout dan verifikasi webhook |
+| `PAYMENT_SWEEP_INTERVAL_MS` | tidak | interval pengecekan ulang transaksi `pending` yang lebih tua dari 10 menit, default `300000` |
 | `TUNNEL_TOKEN` | tidak | token Cloudflare Tunnel |
 
 Aktifkan Firestore TTL pada field `expireAt` koleksi `push_delivery` (7 hari).
@@ -81,6 +82,7 @@ Semua endpoint aksi memakai `POST` dengan header `Authorization: Bearer <Firebas
 | `POST /claimPlacements` | praktikan | Klaim penempatan kelas yang menunggu |
 | `POST /inviteAssistants` | aslab | Undang asisten lewat email |
 | `POST /createFineCheckout` | praktikan pemilik denda | Buat transaksi denda Midtrans |
+| `POST /syncFinePayment` | praktikan pemilik denda | Cek ulang status transaksi aktif ke Midtrans |
 | `POST /webhooks/midtrans` | Midtrans | Notifikasi pembayaran (bukan dari aplikasi) |
 | `POST /getAslabAttendanceAnalytics` | aslab | Rekap presensi rentang `fromIso..toIso` (maks. 40 hari) |
 | `POST /getAslabAttendanceRoster` | aslab | Daftar presensi per sesi |
@@ -88,6 +90,17 @@ Semua endpoint aksi memakai `POST` dengan header `Authorization: Bearer <Firebas
 Aplikasi memanggil endpoint aksi lewat base URL `EXPO_PUBLIC_NOTIFICATION_SERVER_URL`. Endpoint baru hanya aktif setelah worker di-deploy/di-restart.
 
 Midtrans saat ini menggunakan URL sandbox. Untuk produksi, ganti ke endpoint Midtrans produksi dan daftarkan webhook `/webhooks/midtrans` pada host worker.
+
+### Penyiapan Midtrans Sandbox
+
+1. Masuk ke `dashboard.sandbox.midtrans.com`, salin Server Key ke `MIDTRANS_SERVER_KEY`.
+2. *Settings → Payment → Notification URL*: `https://<host-worker>/webhooks/midtrans`.
+3. *Finish Redirect URL*: `ppkmobile://payment-finish`.
+4. Kartu uji `4811 1111 1111 1114` (OTP `112233`); VA dan QRIS dibayar lewat `simulator.sandbox.midtrans.com`.
+
+Alur status: halaman Snap berlaku 60 menit. Status selalu diambil ulang dari API status Midtrans, baik dari webhook, `/syncFinePayment`, maupun penyapu berkala. Transaksi `success` tidak pernah turun, denda yang dibebaskan tidak pernah menjadi lunas, dan uang yang masuk untuk denda dibebaskan atau sudah lunas ditandai `reconciliation` (`paid_after_waived` / `duplicate_payment`) untuk ditindak Aslab. Saat denda dibebaskan, transaksi yang masih menunggu dibatalkan di Midtrans.
+
+Penyapu membutuhkan index `payment_transactions (status ASC, createdAt ASC)` dari repo aplikasi.
 
 ## Script
 

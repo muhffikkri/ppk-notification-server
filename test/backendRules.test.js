@@ -5,8 +5,6 @@ import {
   QR_SLOT_MS,
   isLeaveBlockingCheckIn,
   issueQrToken,
-  mapMidtransStatus,
-  midtransSignature,
   validateQrCheckIn,
   verifyQrToken,
 } from "../src/backendRules.js";
@@ -75,16 +73,5 @@ test("validasi presensi memakai radius lab dan akurasi dari server", () => {
       nowMs: now,
     }).reason,
     "lab_inactive",
-  );
-});
-
-test("status Midtrans dipetakan monotonic", () => {
-  assert.equal(mapMidtransStatus({ transaction_status: "settlement" }), "success");
-  assert.equal(mapMidtransStatus({ transaction_status: "capture", fraud_status: "accept" }), "success");
-  assert.equal(mapMidtransStatus({ transaction_status: "capture", fraud_status: "challenge" }), "pending");
-  assert.equal(mapMidtransStatus({ transaction_status: "expire" }), "failed");
-  assert.equal(
-    midtransSignature("fine_1", "200", "10000", "key"),
-    midtransSignature("fine_1", "200", "10000", "key"),
   );
 });

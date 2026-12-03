@@ -123,6 +123,9 @@ const queueInterval = Number(process.env.QUEUE_INTERVAL_MS || minute);
 const sessionCloseInterval = Number(
   process.env.SESSION_CLOSE_INTERVAL_MS || minute,
 );
+const paymentSweepInterval = Number(
+  process.env.PAYMENT_SWEEP_INTERVAL_MS || 5 * minute,
+);
 const previous = {
   sessions: new Map(),
   leave_requests: new Map(),
@@ -139,6 +142,8 @@ let queueRunning = false;
 let lastQueueAt = null;
 let sessionCloseRunning = false;
 let lastSessionCloseAt = null;
+let paymentSweepRunning = false;
+let lastPaymentSweepAt = null;
 
 function stampOf(change) {
   return change.type === "added"
@@ -495,6 +500,7 @@ const ACTION_PATHS = {
   "/issueAttendanceQr": "issueAttendanceQr",
   "/resolveStudentByEmail": "resolveStudentByEmail",
   "/submitQrCheckIn": "submitQrCheckIn",
+  "/syncFinePayment": "syncFinePayment",
 };
 
 async function handleAction(req, res, name) {
@@ -705,6 +711,21 @@ async function closeExpiredSessions() {
   }
 }
 
+/** Cadangan webhook: sinkronkan transaksi menunggu yang tertinggal. */
+async function sweepPendingPayments() {
+  if (paymentSweepRunning) return;
+  paymentSweepRunning = true;
+  try {
+    const changed = await backendActions.sweepPendingPayments();
+    lastPaymentSweepAt = new Date().toISOString();
+    if (changed) console.log(`[midtrans] transaksi disinkronkan: ${changed}`);
+  } catch (err) {
+    console.error("[midtrans] sweep error", err);
+  } finally {
+    paymentSweepRunning = false;
+  }
+}
+
 const ASLAB_CACHE_MS = 10 * minute;
 let aslabCache = { ids: [], at: 0 };
 
@@ -778,6 +799,11 @@ const handlers = {
     removed: async (before, _staleAfter, id) => {
       const after = await freshDoc("fines", id);
       if (!after) return null;
+      if (after.status === "waived" && before.paymentOrderId) {
+        backendActions
+          .cancelWaivedFinePayment(before.paymentOrderId)
+          .catch((err) => console.error("[midtrans] cancel error", id, err));
+      }
       return { notices: fineWaivedEvents(before, after, id), source: after };
     },
   },
@@ -855,6 +881,11 @@ const sessionCloseTimer = setInterval(
   sessionCloseInterval,
 );
 sessionCloseTimer.unref();
+const paymentSweepTimer = setInterval(
+  () => void sweepPendingPayments(),
+  paymentSweepInterval,
+);
+paymentSweepTimer.unref();
 void processQueue();
 void closeExpiredSessions();
 
@@ -871,6 +902,7 @@ const server = http.createServer((req, res) => {
         ),
         lastQueueAt,
         lastSessionCloseAt,
+        lastPaymentSweepAt,
       });
       return;
     }
@@ -908,6 +940,7 @@ function shutdown() {
   console.log("Shutting down...");
   clearInterval(queueTimer);
   clearInterval(sessionCloseTimer);
+  clearInterval(paymentSweepTimer);
   unsubs.forEach((unsubscribe) => unsubscribe());
   server.close(() => process.exit(0));
 }

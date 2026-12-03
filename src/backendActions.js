@@ -11,19 +11,27 @@ import {
   finiteOrNull,
   isLeaveBlockingCheckIn,
   issueQrToken,
-  mapMidtransStatus,
-  midtransAuth,
-  midtransSignature,
   text,
   validateQrCheckIn,
   values,
   verifyQrToken,
   withinCheckInWindow,
 } from "./backendRules.js";
+import {
+  SNAP_EXPIRY_MINUTES,
+  checkoutDecision,
+  midtransAuth,
+  midtransSignatureMatches,
+  webhookTransition,
+} from "./paymentRules.js";
 
 const MIDTRANS_SNAP_URL =
   "https://app.sandbox.midtrans.com/snap/v1/transactions";
 const MIDTRANS_STATUS_URL = "https://api.sandbox.midtrans.com/v2";
+
+/** Webhook normal datang dalam hitungan detik; yang lebih lama dianggap hilang. */
+const PAYMENT_SWEEP_MIN_AGE_MS = 10 * 60_000;
+const PAYMENT_SWEEP_LIMIT = 50;
 
 const STATUS_BY_CODE = {
   unauthenticated: 401,
@@ -394,6 +402,7 @@ export function createBackendActions({
     }
   }
 
+  /** Status resmi Midtrans; null bila order belum dikenal (Snap belum dipilih). */
   async function fetchMidtransStatus(orderId) {
     const res = await fetch(
       MIDTRANS_STATUS_URL + "/" + encodeURIComponent(orderId) + "/status",
@@ -405,8 +414,57 @@ export function createBackendActions({
         signal: AbortSignal.timeout(15_000),
       },
     );
+    if (res.status === 404) return null;
     if (!res.ok) throw new Error("Midtrans status HTTP_" + res.status);
-    return res.json();
+    const data = await res.json();
+    // API status menjawab HTTP 200 dengan status_code "404" untuk order baru.
+    return String(data.status_code) === "404" ? null : data;
+  }
+
+  /**
+   * Satu jalur penerapan status resmi ke transaksi dan denda, dipakai webhook,
+   * checkout, cek status dari aplikasi, dan penyapu. Semua get sebelum update.
+   */
+  async function syncOrder(orderId, { official, failureReason } = {}) {
+    const payload =
+      official === undefined ? await fetchMidtransStatus(orderId) : official;
+    const txRef = transactions.doc(orderId);
+    const event = await db.runTransaction(async (tx) => {
+      const txSnap = await tx.get(txRef);
+      if (!txSnap.exists) return null;
+      const current = txSnap.data();
+      const fineRef = fines.doc(current.fineId);
+      const fineSnap = await tx.get(fineRef);
+      const fine = fineSnap.exists ? fineSnap.data() : null;
+      const nowIso = new Date().toISOString();
+      const result = webhookTransition({
+        orderId,
+        tx: current,
+        fine,
+        official: payload,
+        nowIso,
+        deleteField: FieldValue.delete(),
+        failureReason,
+      });
+      if (result.skip) {
+        if (result.skip === "amount_mismatch") {
+          console.warn("[midtrans] jumlah tidak cocok", orderId);
+        }
+        return null;
+      }
+      tx.update(txRef, result.txPatch);
+      if (result.finePatch) tx.update(fineRef, result.finePatch);
+      const after = { ...current, ...result.txPatch };
+      return {
+        orderId,
+        before: current,
+        after,
+        source: { ...(fine ?? {}), ...after },
+        eventTime: nowIso,
+      };
+    });
+    await notifyPaymentChange(event);
+    return event?.after.status ?? null;
   }
 
   async function createMidtransSnap(orderId, amount, fine, user) {
@@ -428,6 +486,7 @@ export function createBackendActions({
         email: user.email || undefined,
       },
       callbacks: { finish: "ppkmobile://payment-finish" },
+      expiry: { unit: "minutes", duration: SNAP_EXPIRY_MINUTES },
     };
     const res = await fetch(MIDTRANS_SNAP_URL, {
       method: "POST",
@@ -473,53 +532,67 @@ export function createBackendActions({
     if (!fineId) fail("invalid-argument", "fineId wajib.");
     const fineRef = fines.doc(fineId);
 
-    const result = await db.runTransaction(async (tx) => {
-      const fineSnap = await tx.get(fineRef);
-      if (!fineSnap.exists) fail("not-found", "Tagihan tidak ditemukan.");
-      const fine = { id: fineSnap.id, ...fineSnap.data() };
-      if (fine.studentId !== uid) fail("permission-denied", "Bukan tagihan Anda.");
-      if (fine.status === "paid") fail("failed-precondition", "Tagihan sudah dibayar.");
-      if (fine.status === "waived") {
-        fail("failed-precondition", "Tagihan sudah dibebaskan.");
-      }
-
-      if (fine.pendingOrderId) {
-        const pendingSnap = await tx.get(transactions.doc(fine.pendingOrderId));
-        if (pendingSnap.exists) {
-          const pending = pendingSnap.data();
-          if (pending.status === "pending" && pending.snapRedirectUrl) {
-            return {
-              orderId: pendingSnap.id,
-              redirectUrl: pending.snapRedirectUrl,
-              reused: true,
-            };
-          }
+    // Maksimal dua putaran: order lama diverifikasi dulu, lalu diputuskan ulang.
+    let result = null;
+    for (let round = 0; round < 2 && !result; round += 1) {
+      const step = await db.runTransaction(async (tx) => {
+        const fineSnap = await tx.get(fineRef);
+        const fine = fineSnap.exists ? { id: fineSnap.id, ...fineSnap.data() } : null;
+        const activeSnap = fine?.paymentOrderId
+          ? await tx.get(transactions.doc(fine.paymentOrderId))
+          : null;
+        const activeTx = activeSnap?.exists
+          ? { id: activeSnap.id, ...activeSnap.data() }
+          : null;
+        const decision = checkoutDecision({
+          fine,
+          uid,
+          activeTx,
+          nowMs: Date.now(),
+        });
+        if (decision.action === "reject") fail(decision.code, decision.message);
+        if (decision.action === "reuse") {
+          return {
+            reused: true,
+            orderId: activeTx.id,
+            redirectUrl: activeTx.snapRedirectUrl,
+          };
         }
-      }
+        if (decision.action === "verify") return { verifyOrderId: activeTx.id };
 
-      const orderId =
-        "fine_" +
-        fineId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) +
-        "_" +
-        Date.now();
-      const now = new Date().toISOString();
-      tx.set(transactions.doc(orderId), {
-        fineId,
-        studentId: uid,
-        sessionId: fine.sessionId || null,
-        amount: Math.round(fine.amount),
-        status: "pending",
-        createdAt: now,
-        updatedAt: now,
-        paidAt: null,
-        snapRedirectUrl: null,
-        midtransTransactionId: null,
-        paymentType: null,
-        failureReason: null,
+        const orderId =
+          "fine_" +
+          fineId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) +
+          "_" +
+          Date.now();
+        const now = new Date().toISOString();
+        tx.set(transactions.doc(orderId), {
+          fineId,
+          studentId: uid,
+          sessionId: fine.sessionId || null,
+          amount: Math.round(fine.amount),
+          status: "pending",
+          createdAt: now,
+          updatedAt: now,
+          paidAt: null,
+          snapRedirectUrl: null,
+          midtransTransactionId: null,
+          paymentType: null,
+          failureReason: null,
+        });
+        tx.update(fineRef, { paymentOrderId: orderId, updatedAt: now });
+        return { orderId, amount: Math.round(fine.amount), fine };
       });
-      tx.update(fineRef, { pendingOrderId: orderId, updatedAt: now });
-      return { orderId, amount: Math.round(fine.amount), fine };
-    });
+      // Jaringan ke Midtrans di luar transaksi karena transaksi bisa diulang.
+      if (step.verifyOrderId) await syncOrder(step.verifyOrderId);
+      else result = step;
+    }
+    if (!result) {
+      fail(
+        "failed-precondition",
+        "Pembayaran sebelumnya masih diproses. Coba lagi sebentar.",
+      );
+    }
 
     if (result.reused) {
       return { ok: true, orderId: result.orderId, redirectUrl: result.redirectUrl };
@@ -550,7 +623,7 @@ export function createBackendActions({
         updatedAt: failedAt,
       });
       await fines.doc(fineId).update({
-        pendingOrderId: FieldValue.delete(),
+        paymentOrderId: FieldValue.delete(),
         updatedAt: failedAt,
       });
       await notifyPaymentChange({
@@ -571,97 +644,90 @@ export function createBackendActions({
     }
   }
 
+  /**
+   * Cek status dari aplikasi saat Praktikan kembali dari halaman pembayaran.
+   * Hasilnya tetap dari status resmi Midtrans, bukan dari aplikasi (asumsi 46).
+   */
+  async function syncFinePayment(uid, data) {
+    requireMidtransKey();
+    const fineId = text(data?.fineId);
+    if (!fineId) fail("invalid-argument", "fineId wajib.");
+    const fineRef = fines.doc(fineId);
+    const before = await fineRef.get();
+    if (!before.exists) fail("not-found", "Tagihan tidak ditemukan.");
+    if (before.get("studentId") !== uid) {
+      fail("permission-denied", "Bukan tagihan Anda.");
+    }
+    const orderId = before.get("paymentOrderId");
+    if (orderId) await syncOrder(orderId);
+    const after = await fineRef.get();
+    return { ok: true, fineStatus: after.get("status") };
+  }
+
+  /**
+   * Transaksi menunggu yang tidak menerima webhook (mis. tunnel mati) diperiksa
+   * ulang ke Midtrans. Order yang lebih muda dari batas tunggu dilewati.
+   */
+  async function sweepPendingPayments() {
+    if (!midtransKey) return 0;
+    const cutoff = new Date(Date.now() - PAYMENT_SWEEP_MIN_AGE_MS).toISOString();
+    const snap = await transactions
+      .where("status", "==", "pending")
+      .where("createdAt", "<", cutoff)
+      .orderBy("createdAt")
+      .limit(PAYMENT_SWEEP_LIMIT)
+      .get();
+    let changed = 0;
+    for (const doc of snap.docs) {
+      try {
+        if (await syncOrder(doc.id)) changed += 1;
+      } catch (error) {
+        console.error("[midtrans] sweep error", doc.id, error.message);
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Denda dibebaskan saat transaksinya masih menunggu: batalkan di Midtrans
+   * agar Praktikan tidak membayar denda yang sudah tidak berlaku (asumsi 45).
+   * Bila ternyata sudah dibayar, status resmi dicatat sebagai rekonsiliasi.
+   */
+  async function cancelWaivedFinePayment(orderId) {
+    if (!midtransKey || !orderId) return;
+    const res = await fetch(
+      MIDTRANS_STATUS_URL + "/" + encodeURIComponent(orderId) + "/cancel",
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: midtransAuth(midtransKey),
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    const code = String(data.status_code || res.status);
+    // 200 = dibatalkan; 404 = Midtrans belum mengenal order (metode belum dipilih).
+    if (code === "200" || code === "404") {
+      await syncOrder(orderId, {
+        official: { transaction_status: "cancel" },
+        failureReason: "fine_waived",
+      });
+      return;
+    }
+    await syncOrder(orderId);
+  }
+
   async function midtransWebhook(data) {
     requireMidtransKey();
     const orderId = String(data?.order_id || "");
-    const statusCode = String(data?.status_code || "");
-    const grossAmount = String(data?.gross_amount || "");
-    const signature = String(data?.signature_key || "");
-    if (!orderId || !statusCode || !grossAmount || !signature) {
-      return { status: 400, body: { ok: false, reason: "invalid_argument" } };
-    }
-    const expected = midtransSignature(
-      orderId,
-      statusCode,
-      grossAmount,
-      midtransKey,
-    );
-    if (signature !== expected) {
+    if (!midtransSignatureMatches(data, midtransKey)) {
       console.warn("[midtrans] signature tidak sah", orderId);
       return { status: 403, body: { ok: false, reason: "invalid_signature" } };
     }
-
-    const official = await fetchMidtransStatus(orderId);
-    const status = mapMidtransStatus(official);
-    const paidAt =
-      official.settlement_time ||
-      official.transaction_time ||
-      new Date().toISOString();
-    const txRef = transactions.doc(orderId);
-    const notification = await db.runTransaction(async (tx) => {
-      const txSnap = await tx.get(txRef);
-      if (!txSnap.exists) return null;
-      const current = txSnap.data();
-      if (current.status === "success") return null;
-      if (current.status === "failed" && status === "pending") return null;
-
-      const amount = Math.round(Number(official.gross_amount || current.amount));
-      if (amount !== Math.round(Number(current.amount))) {
-        console.warn("[midtrans] jumlah tidak cocok", orderId);
-        return null;
-      }
-
-      // Transaksi Firestore menolak read setelah write: baca denda dulu.
-      const fineRef = fines.doc(current.fineId);
-      const fineSnap = await tx.get(fineRef);
-      const fine = fineSnap.exists ? fineSnap.data() : null;
-
-      const now = new Date().toISOString();
-      const update = {
-        status,
-        updatedAt: now,
-        midtransTransactionId:
-          official.transaction_id || current.midtransTransactionId || null,
-        paymentType: official.payment_type || current.paymentType || null,
-      };
-      if (status === "success") update.paidAt = paidAt;
-      if (status === "failed") {
-        update.failureReason = String(official.transaction_status || "failed");
-      }
-      tx.update(txRef, update);
-      if (fine && fine.studentId === current.studentId) {
-        if (
-          status === "success" &&
-          fine.status !== "paid" &&
-          fine.status !== "waived"
-        ) {
-          tx.update(fineRef, {
-            status: "paid",
-            paidAt,
-            pendingOrderId: FieldValue.delete(),
-            updatedAt: now,
-          });
-        } else if (
-          status === "failed" &&
-          fine.pendingOrderId === orderId &&
-          fine.status === "unpaid"
-        ) {
-          tx.update(fineRef, {
-            pendingOrderId: FieldValue.delete(),
-            updatedAt: now,
-          });
-        }
-      }
-
-      return {
-        orderId,
-        before: current,
-        after: { ...current, ...update },
-        source: { ...(fine ?? {}), ...current, ...update },
-        eventTime: now,
-      };
-    });
-    await notifyPaymentChange(notification);
+    // Isi notifikasi tidak dipercaya; status selalu diambil ulang dari Midtrans.
+    await syncOrder(orderId);
     return { status: 200, body: { ok: true } };
   }
 
@@ -740,6 +806,7 @@ export function createBackendActions({
   }
 
   return {
+    cancelWaivedFinePayment,
     createFineCheckout,
     deleteLabSafely,
     getAslabAttendanceAnalytics,
@@ -747,6 +814,8 @@ export function createBackendActions({
     importLab,
     issueAttendanceQr,
     midtransWebhook,
+    sweepPendingPayments,
+    syncFinePayment,
     resolveStudentByEmail,
     submitQrCheckIn,
   };

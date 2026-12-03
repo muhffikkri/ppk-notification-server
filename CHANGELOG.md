@@ -4,6 +4,8 @@ Perubahan penting pada worker notifikasi dan aksi backend dicatat di sini. Entri
 
 ## [Unreleased]
 
+- **Pembayaran denda Midtrans Sandbox**: keputusan checkout dan transisi status dipindah ke `src/paymentRules.js` dan diuji. Signature webhook dibandingkan timing-safe. Halaman Snap berlaku 60 menit; order lama diverifikasi ke Midtrans sebelum checkout baru. Order aktif denda disimpan di `paymentOrderId` (sebelumnya `pendingOrderId`, tidak cocok dengan aplikasi). `POST /syncFinePayment` dan penyapu `PAYMENT_SWEEP_INTERVAL_MS` menyinkronkan transaksi yang tidak menerima webhook. Denda yang dibebaskan membatalkan transaksinya di Midtrans tanpa notifikasi gagal. Uang yang masuk untuk denda dibebaskan atau sudah lunas ditandai `reconciliation`. Butuh index `payment_transactions (status, createdAt)`.
+
 ## [1.1.0] - 2026-12-02
 
 - **Perbaikan TTL job push**: `expireAt` kini benar-benar 7 hari (sebelumnya ±2,8 jam karena konstanta `day` hanya 24 menit). Jendela pengecekan receipt tetap 24 menit agar receipt yang tidak pernah datang tidak di-retry berjam-jam.

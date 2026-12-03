@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "check": "node --check src/index.js && node --check src/pushEvents.js && node --check src/sessionActions.js && node --check src/backendRules.js && node --check src/aslabAnalyticsRules.js && node --check src/backendActions.js && node --check src/scheduleActions.js && node --check src/scheduleRules.js && node --check src/attendanceRules.js && node --check src/attendanceWrites.js && node --check src/attendanceActions.js && node --check src/enrollmentRules.js && node --check src/enrollmentActions.js && node --check src/writeSettlement.js && node --check src/watchHelpers.js",
+    "check": "node --check src/index.js && node --check src/pushEvents.js && node --check src/sessionActions.js && node --check src/backendRules.js && node --check src/paymentRules.js && node --check src/aslabAnalyticsRules.js && node --check src/backendActions.js && node --check src/scheduleActions.js && node --check src/scheduleRules.js && node --check src/attendanceRules.js && node --check src/attendanceWrites.js && node --check src/attendanceActions.js && node --check src/enrollmentRules.js && node --check src/enrollmentActions.js && node --check src/writeSettlement.js && node --check src/watchHelpers.js",
     "test": "node --test"
   },
   "dependencies": {
