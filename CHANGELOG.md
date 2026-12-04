@@ -4,7 +4,7 @@ Perubahan penting pada worker notifikasi dan aksi backend dicatat di sini. Entri
 
 ## [Unreleased]
 
-- **Perbaikan `order_id` Midtrans**: ID order kini dibuat oleh `midtransOrderId()` dan selalu ≤50 karakter (Midtrans menolak ID yang lebih panjang). ID lama `fine_<fineId>_<timestamp>` bisa mencapai ~79 karakter karena `fineId` sudah memuat ID sesi dan studentId. ID item Snap juga dipotong 50 karakter.
+- **Perbaikan `order_id` Midtrans**: ID order kini dibuat oleh `midtransOrderId()` dan selalu ≤50 karakter (Midtrans menolak ID yang lebih panjang). ID lama `fine_<fineId>_<timestamp>` bisa mencapai ~79 karakter karena `fineId` sudah memuat ID sesi dan studentId. ID item Snap juga dipotong 50 karakter. Alur checkout, pemakaian ulang order, webhook, sync, sweep, dan pembatalan denda diuji lewat Firestore tiruan (`test/paymentFlow.test.js`).
 - **Pembayaran denda Midtrans Sandbox**: keputusan checkout dan transisi status dipindah ke `src/paymentRules.js` dan diuji. Signature webhook dibandingkan timing-safe. Halaman Snap berlaku 60 menit; order lama diverifikasi ke Midtrans sebelum checkout baru. Order aktif denda disimpan di `paymentOrderId` (sebelumnya `pendingOrderId`, tidak cocok dengan aplikasi). `POST /syncFinePayment` dan penyapu `PAYMENT_SWEEP_INTERVAL_MS` menyinkronkan transaksi yang tidak menerima webhook. Denda yang dibebaskan membatalkan transaksinya di Midtrans tanpa notifikasi gagal. Uang yang masuk untuk denda dibebaskan atau sudah lunas ditandai `reconciliation`. Butuh index `payment_transactions (status, createdAt)`.
 
 ## [1.1.0] - 2026-12-02
