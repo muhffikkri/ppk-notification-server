@@ -21,6 +21,7 @@ import {
   SNAP_EXPIRY_MINUTES,
   checkoutDecision,
   midtransAuth,
+  midtransOrderId,
   midtransSignatureMatches,
   webhookTransition,
 } from "./paymentRules.js";
@@ -475,7 +476,8 @@ export function createBackendActions({
       },
       item_details: [
         {
-          id: fine.id,
+          // Midtrans membatasi panjang id item; fineId deterministik bisa panjang.
+          id: String(fine.id || orderId).slice(0, 50),
           price: Math.round(amount),
           quantity: 1,
           name: ("Denda " + (fine.courseName || "Praktikum")).slice(0, 50),
@@ -560,11 +562,7 @@ export function createBackendActions({
         }
         if (decision.action === "verify") return { verifyOrderId: activeTx.id };
 
-        const orderId =
-          "fine_" +
-          fineId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) +
-          "_" +
-          Date.now();
+        const orderId = midtransOrderId(fineId, Date.now(), uid);
         const now = new Date().toISOString();
         tx.set(transactions.doc(orderId), {
           fineId,
