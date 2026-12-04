@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MIDTRANS_ORDER_ID_MAX,
   SNAP_EXPIRY_MINUTES,
   checkoutDecision,
   mapMidtransStatus,
+  midtransOrderId,
   midtransSignature,
   midtransSignatureMatches,
   webhookTransition,
@@ -18,6 +20,17 @@ test("status Midtrans dipetakan monotonic", () => {
   assert.equal(
     midtransSignature("fine_1", "200", "10000", "key"),
     midtransSignature("fine_1", "200", "10000", "key"),
+  );
+});
+
+test("order_id Midtrans tidak melebihi 50 karakter", () => {
+  const longFineId = "fine_" + "s".repeat(120) + "_budi";
+  const orderId = midtransOrderId(longFineId, 1_764_000_000_000, "budi");
+  assert.ok(orderId.length <= MIDTRANS_ORDER_ID_MAX, orderId);
+  assert.match(orderId, /^fine_[a-z0-9]+_[a-f0-9]{24}$/);
+  assert.notEqual(
+    orderId,
+    midtransOrderId(longFineId, 1_764_000_000_001, "budi"),
   );
 });
 

@@ -14,8 +14,24 @@ function midtransSignature(orderId, statusCode, grossAmount, serverKey) {
 /** Batas hidup halaman Snap; setelah itu transaksi diverifikasi ulang. */
 const SNAP_EXPIRY_MINUTES = 60;
 const SNAP_EXPIRY_MS = SNAP_EXPIRY_MINUTES * 60_000;
+
+/** Midtrans menolak order_id lebih dari 50 karakter (Snap: transaction_details.order_id). */
+const MIDTRANS_ORDER_ID_MAX = 50;
 /** Order tanpa URL lebih muda dari ini dianggap masih disiapkan (ketuk ganda). */
 const CHECKOUT_PREPARE_MS = 2 * 60_000;
+
+/**
+ * ID order Midtrans yang aman: unik per checkout dan tidak pernah melebihi
+ * 50 karakter. Studi kasus: ID sesi + studentId bisa jauh melewati batas.
+ */
+function midtransOrderId(fineId, nowMs = Date.now(), nonce = "") {
+  const stamp = Number(nowMs).toString(36);
+  const suffix = createHash("sha256")
+    .update(`${String(fineId)}:${nowMs}:${nonce}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `fine_${stamp}_${suffix}`.slice(0, MIDTRANS_ORDER_ID_MAX);
+}
 
 /** Signature webhook = SHA-512(order_id + status_code + gross_amount + ServerKey). */
 function midtransSignatureMatches(payload, serverKey) {
@@ -145,11 +161,13 @@ function webhookTransition({
 
 export {
   CHECKOUT_PREPARE_MS,
+  MIDTRANS_ORDER_ID_MAX,
   SNAP_EXPIRY_MINUTES,
   SNAP_EXPIRY_MS,
   checkoutDecision,
   mapMidtransStatus,
   midtransAuth,
+  midtransOrderId,
   midtransSignature,
   midtransSignatureMatches,
   webhookTransition,
