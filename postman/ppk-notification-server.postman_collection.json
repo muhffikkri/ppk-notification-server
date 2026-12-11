@@ -1,0 +1,2039 @@
+{
+  "info": {
+    "name": "PPK Notification/Session Server",
+    "description": "# PPK Notification/Session Server\n\nDokumentasi API HTTP untuk `ppk-notification-server` (`D:\\Project\\ppk-notification-server`).\n\nServer ini menangani:\n- Notifikasi push (Firestore -> inbox -> Expo Push Service)\n- Aksi backend presensi, jadwal, enrollment, lab, pembayaran, dan analytics yang dipanggil aplikasi mobile (`ppk-sistem-praktikum`)\n\n## Base URL\n\n- Lokal: `http://localhost:8787`\n- Produksi: isi `{{baseUrl}}` sesuai host worker/tunnel\n\n## Authorization\n\nHampir semua endpoint aksi memakai Firebase ID token:\n\n```http\nAuthorization: Bearer <Firebase ID token>\n```\n\nCollection ini sudah memakai auth **Bearer Token** di level collection dengan variable `{{idToken}}` (diwariskan ke request). Pastikan role akun sesuai endpoint (`assistant`, `lab_assistant`/Aslab, atau `student`).\n\nPengecualian:\n- `GET /health` — publik (tanpa auth)\n- `POST /webhooks/midtrans` — tanpa auth user; diverifikasi signature Midtrans\n\n## Format Respons\n\nSukses:\n```json\n{ \"ok\": true, \"data\": { } }\n```\nKhusus `POST /openSession`:\n```json\n{ \"ok\": true, \"sessionId\": \"...\" }\n```\n\nGagal:\n```json\n{ \"ok\": false, \"reason\": \"error_code\", \"message\": \"Pesan untuk user.\" }\n```\n\n## Konvensi\n\n- Waktu (`startsAt`, `endsAt`, `fromIso`, `toIso`) memakai ISO 8601 UTC, contoh: `2026-12-11T01:00:00.000Z`.\n- `classId`, `sessionId`, `labId`, `studentId` adalah ID dokumen Firestore (string).\n- Endpoint baru aktif setelah worker di-deploy/restart.\n\n## Sumber\n\nDisusun dari kode aktual: `src/index.js`, `src/backendActions.js`, `src/attendanceActions.js`, `src/scheduleActions.js`, `src/enrollmentActions.js`, serta caller app mobile `src/services/sessionServer/*`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{idToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8787",
+      "type": "string"
+    },
+    {
+      "key": "idToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "studentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "classId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "labId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "fineId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "orderId",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "description": "Endpoint status server.",
+      "item": [
+        {
+          "name": "GET /health",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Cek status server.\n\n**Auth:** publik (tanpa auth).\n\n**Respons `data`/body:** status listener Firestore, jumlah dokumen terpantau (`watched`), waktu antrean push terakhir diproses, auto-close sesi, dan sweep pembayaran.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/health",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "health"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"ready\": {\n    \"sessions\": true,\n    \"leave_requests\": true,\n    \"fines\": true\n  },\n  \"watched\": {\n    \"sessions\": 12,\n    \"leave_requests\": 0,\n    \"fines\": 3\n  },\n  \"lastQueueAt\": \"2026-12-11T01:00:00.000Z\",\n  \"lastSessionCloseAt\": \"2026-12-11T01:00:00.000Z\",\n  \"lastPaymentSweepAt\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Session / QR Presensi",
+      "description": "Buka sesi dan alur presensi QR.",
+      "item": [
+        {
+          "name": "POST /openSession",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/openSession",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openSession"
+              ]
+            },
+            "description": "Membuka sesi terjadwal.\n\n**Auth:** Bearer token (inherited).\n**Role:** `assistant` atau `lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID dokumen sesi |\n\n**Aturan utama**\n- Hanya sesi `scheduled` yang bisa dibuka.\n- Hanya dalam jendela waktu (mulai 15 menit sebelum jadwal sampai waktu selesai).\n- Asprak tidak boleh punya sesi open lain (Aslab mengikuti aturan server).\n- Menyalin roster/toleransi dari kelas.\n\n**Error reason umum:** `unauthenticated`, `forbidden`, `session_not_found`, `invalid_status`, `outside_window`, `active_session_conflict`, `invalid_argument`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/openSession",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "openSession"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"sessionId\": \"session_123\"\n}"
+            },
+            {
+              "name": "409 outside_window",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/openSession",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "openSession"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": false,\n  \"reason\": \"outside_window\",\n  \"message\": \"Sesi hanya bisa dibuka mulai 15 menit sebelum jadwal sampai waktu selesai.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /issueAttendanceQr",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/issueAttendanceQr",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "issueAttendanceQr"
+              ]
+            },
+            "description": "Membuat token QR presensi HMAC (slot 30 detik) untuk sesi yang sedang dibuka.\n\n**Auth:** Bearer token (inherited).\n**Role:** asisten/aslab penanggung jawab sesi.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi yang sedang open |\n\n**Sukses `data`**\n| Field | Type | Keterangan |\n|---|---|---|\n| token | string | Token QR HMAC |\n| issuedAt | number | Waktu terbit (ms) |\n| expiresAt | string | Waktu kedaluwarsa |\n\n**Error reason umum:** `invalid_argument`, `session_not_found`, `forbidden`, `invalid_status`, `outside_window`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/issueAttendanceQr",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "issueAttendanceQr"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"token\": \"<qr-token>\",\n    \"issuedAt\": 1765414800000,\n    \"expiresAt\": \"2026-12-11T01:00:30.000Z\"\n  }\n}"
+            },
+            {
+              "name": "409 invalid_status",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/issueAttendanceQr",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "issueAttendanceQr"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": false,\n  \"reason\": \"invalid_status\",\n  \"message\": \"Sesi tidak sedang dibuka.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /submitQrCheckIn",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/submitQrCheckIn",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "submitQrCheckIn"
+              ]
+            },
+            "description": "Submit presensi dengan token QR + lokasi perangkat.\n\n**Auth:** Bearer token (inherited).\n**Role:** `student` (praktikan).\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | tidak | Jika dikirim, harus cocok dengan token |\n| token | string | ya | Token dari QR |\n| location.latitude | number | ya | Latitude perangkat |\n| location.longitude | number | ya | Longitude perangkat |\n| location.accuracyMeters | number/null | tidak | Akurasi GPS (meter) |\n\n**Validasi server:** token HMAC, sesi ada/open, dalam jendela presensi, praktikan peserta kelas, izin tidak approved, lab aktif/terhubung, akurasi GPS, geofence.\n\n**Sukses `data`:** `{ attendanceId, checkedInAt, distanceMeters }`.\n\n**Error reason umum:** `invalid_qr`, `session_not_found`, `invalid_status`, `outside_window`, `not_participant`, `lab_not_linked`, `lab_inactive`, `location_unavailable`, `inaccurate_location`, `outside_geofence`, `leave_approved`, `already_checked_in`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"token\": \"<paste-qr-token>\",\n  \"location\": {\n    \"latitude\": -6.2,\n    \"longitude\": 106.816666,\n    \"accuracyMeters\": 12\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"token\": \"<paste-qr-token>\",\n  \"location\": {\n    \"latitude\": -6.2,\n    \"longitude\": 106.816666,\n    \"accuracyMeters\": 12\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/submitQrCheckIn",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "submitQrCheckIn"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"attendanceId\": \"session_123_student_1\",\n    \"checkedInAt\": \"2026-12-11T01:05:00.000Z\",\n    \"distanceMeters\": 8.4\n  }\n}"
+            },
+            {
+              "name": "409 outside_geofence",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"token\": \"<paste-qr-token>\",\n  \"location\": {\n    \"latitude\": -6.2,\n    \"longitude\": 106.816666,\n    \"accuracyMeters\": 12\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/submitQrCheckIn",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "submitQrCheckIn"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": false,\n  \"reason\": \"outside_geofence\",\n  \"message\": \"Kamu berada di luar area laboratorium.\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Aksi Presensi (Asisten)",
+      "description": "Aksi manual asprak terhadap presensi/izin.",
+      "item": [
+        {
+          "name": "POST /manualCheckIn",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manualCheckIn",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manualCheckIn"
+              ]
+            },
+            "description": "Asprak mengabsenkan praktikan secara manual saat sesi dibuka. Status `ontime`/`late` ditentukan waktu server saat aksi.\n**Role:** `assistant`/`lab_assistant` penanggung jawab sesi.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi |\n| studentId | string | ya | UID praktikan |\n| reason | string | ya | Alasan, maks 300 karakter |\n\n**Sukses `data`:** `{ attendanceId, punctuality }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Praktikan hadir, kendala scan QR.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Praktikan hadir, kendala scan QR.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/manualCheckIn",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manualCheckIn"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"attendanceId\": \"session_123_student_1\",\n    \"punctuality\": \"ontime\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /cancelAttendance",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/cancelAttendance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "cancelAttendance"
+              ]
+            },
+            "description": "Batalkan presensi praktikan selama sesi dibuka; denda keterlambatan unpaid ikut dibebaskan.\n**Role:** asprak sesi.\n\n**Body:** `sessionId`, `studentId`, `reason` (wajib).\n\n**Sukses `data`:** `{ sessionId, studentId }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Salah absen, mahasiswa belum hadir.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Salah absen, mahasiswa belum hadir.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/cancelAttendance",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "cancelAttendance"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"sessionId\": \"session_123\",\n    \"studentId\": \"student_1\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /correctAttendance",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/correctAttendance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "correctAttendance"
+              ]
+            },
+            "description": "Koreksi status presensi `ontime` <-> `late` selama sesi dibuka. Denda menyesuaikan.\n**Role:** asprak sesi.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi |\n| studentId | string | ya | UID praktikan |\n| reason | string | ya | Alasan |\n| punctuality | string | ya | `ontime` atau `late` |\n\n**Sukses `data`:** `{ sessionId, studentId, punctuality }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Koreksi status ke terlambat.\",\n  \"punctuality\": \"late\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Koreksi status ke terlambat.\",\n  \"punctuality\": \"late\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/correctAttendance",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "correctAttendance"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"sessionId\": \"session_123\",\n    \"studentId\": \"student_1\",\n    \"punctuality\": \"late\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /createManualLeave",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/createManualLeave",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "createManualLeave"
+              ]
+            },
+            "description": "Catat izin manual praktikan (langsung `approved`), tanpa klasifikasi AI.\n**Role:** asprak sesi.\n\n**Body:** `sessionId`, `studentId`, `reason` (wajib).\n\n**Sukses `data`:** `{ leaveId }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Sakit, surat dokter menyusul.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"studentId\": \"{{studentId}}\",\n  \"reason\": \"Sakit, surat dokter menyusul.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/createManualLeave",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "createManualLeave"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"leaveId\": \"session_123_student_1\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /resolveStudentByEmail",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/resolveStudentByEmail",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "resolveStudentByEmail"
+              ]
+            },
+            "description": "Cari praktikan berdasarkan email (untuk aksi manual asisten). Hanya mengembalikan field minimum.\n**Role:** `assistant`/`lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| email | string | ya | Email praktikan |\n\n**Sukses `data`:** `{ uid, displayName, nim }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"praktikan@example.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"praktikan@example.com\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/resolveStudentByEmail",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "resolveStudentByEmail"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"uid\": \"student_uid_1\",\n    \"displayName\": \"Nama Praktikan\",\n    \"nim\": \"1234567890\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Jadwal (Aslab/Asisten)",
+      "description": "Kelola pola dan perubahan jadwal sesi.",
+      "item": [
+        {
+          "name": "POST /createSchedulePattern",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/createSchedulePattern",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "createSchedulePattern"
+              ]
+            },
+            "description": "Buat pola jadwal mingguan untuk satu kelas.\n**Role:** `lab_assistant` (Aslab).\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| classId | string | ya | ID kelas |\n| labId | string | tidak | Jika kosong pakai lab tetap kelas |\n| firstDate | string | ya | `YYYY-MM-DD` (WIB), hari ini jadi hari pola mingguan |\n| startHour | number | ya | Jam mulai |\n| endHour | number | ya | Jam selesai |\n| meetingCount | number | ya | Jumlah pertemuan |\n\n**Sukses `data`:** `{ patternId, created: [sessionId...], rejected: [{meetingNumber, startsAt, message}...] }`. Pertemuan bentrok ditolak per-pertemuan.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"labId\": \"{{labId}}\",\n  \"firstDate\": \"2026-12-14\",\n  \"startHour\": 8,\n  \"endHour\": 10,\n  \"meetingCount\": 14\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"labId\": \"{{labId}}\",\n  \"firstDate\": \"2026-12-14\",\n  \"startHour\": 8,\n  \"endHour\": 10,\n  \"meetingCount\": 14\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/createSchedulePattern",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "createSchedulePattern"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"patternId\": \"pattern_1\",\n    \"created\": [\n      \"session_a\",\n      \"session_b\"\n    ],\n    \"rejected\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /rescheduleSession",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rescheduleSession",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rescheduleSession"
+              ]
+            },
+            "description": "Geser satu sesi (waktu dan/atau lab). Paling lambat 1 jam sebelum jadwal lama (aturan server).\n**Role:** asisten/aslab sesuai hak kelas.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi |\n| startsAt | string | ya | ISO 8601 UTC |\n| endsAt | string | ya | ISO 8601 UTC |\n| labId | string | tidak | Lab tujuan |\n\n**Sukses `data`:** `{ sessionId }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"startsAt\": \"2026-12-18T01:00:00.000Z\",\n  \"endsAt\": \"2026-12-18T03:00:00.000Z\",\n  \"labId\": \"{{labId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"startsAt\": \"2026-12-18T01:00:00.000Z\",\n  \"endsAt\": \"2026-12-18T03:00:00.000Z\",\n  \"labId\": \"{{labId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/rescheduleSession",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "rescheduleSession"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"sessionId\": \"session_123\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /createReplacementSession",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/createReplacementSession",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "createReplacementSession"
+              ]
+            },
+            "description": "Buat satu sesi pengganti untuk sesi yang dibatalkan/terlewat.\n**Role:** asisten/aslab sesuai hak kelas.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi asli |\n| startsAt | string | ya | ISO 8601 UTC (harus masa depan) |\n| endsAt | string | ya | ISO 8601 UTC |\n| labId | string | tidak | Lab tujuan |\n\n**Sukses `data`:** `{ sessionId }` (ID sesi pengganti).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"startsAt\": \"2026-12-20T01:00:00.000Z\",\n  \"endsAt\": \"2026-12-20T03:00:00.000Z\",\n  \"labId\": \"{{labId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"startsAt\": \"2026-12-20T01:00:00.000Z\",\n  \"endsAt\": \"2026-12-20T03:00:00.000Z\",\n  \"labId\": \"{{labId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/createReplacementSession",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "createReplacementSession"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"sessionId\": \"session_new\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Enrollment (Aslab/Praktikan)",
+      "description": "Penempatan praktikan dan undangan asprak.",
+      "item": [
+        {
+          "name": "POST /placeStudents",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/placeStudents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "placeStudents"
+              ]
+            },
+            "description": "Tempatkan praktikan ke kelas.\n\n**Mode A — daftar identitas** (email/NIM): kirim `identifiers`.\n**Mode B — kelas kuliah + angkatan:** kirim `studentClass` dan `cohort`.\n**Role:** `lab_assistant`.\n\n**Body (mode A)**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| classId | string | ya | ID kelas tujuan |\n| identifiers | string[] | ya | Email atau NIM (maks 200) |\n\n**Body (mode B)**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| classId | string | ya | ID kelas tujuan |\n| studentClass | string | ya | Kelas kuliah |\n| cohort | number | ya | Angkatan |\n\n**Sukses `data`:** `{ placed, pending, invalid }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"identifiers\": [\n    \"praktikan@example.com\",\n    \"1234567890\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"identifiers\": [\n    \"praktikan@example.com\",\n    \"1234567890\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/placeStudents",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "placeStudents"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"placed\": 1,\n    \"pending\": 1,\n    \"invalid\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /placeStudents (by class+cohort)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/placeStudents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "placeStudents"
+              ]
+            },
+            "description": "Mode alternatif `placeStudents`: tempatkan semua student dengan `studentClass` + `cohort` yang cocok.\n**Role:** `lab_assistant`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"studentClass\": \"TI-3A\",\n  \"cohort\": 2024\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"classId\": \"{{classId}}\",\n  \"studentClass\": \"TI-3A\",\n  \"cohort\": 2024\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/placeStudents",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "placeStudents"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"placed\": 30,\n    \"pending\": 0,\n    \"invalid\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /claimPlacements",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/claimPlacements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "claimPlacements"
+              ]
+            },
+            "description": "Praktikan mengklaim penempatan menunggu yang cocok dengan email/NIM akun mereka (setelah registrasi).\n**Role:** `student`.\n\n**Body:** `{}` (kosong).\n\n**Sukses `data`:** `{ classIds: [...] }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/claimPlacements",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "claimPlacements"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"classIds\": [\n      \"class_1\",\n      \"class_2\"\n    ]\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /inviteAssistants",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/inviteAssistants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "inviteAssistants"
+              ]
+            },
+            "description": "Aslab mengundang asprak lewat daftar email.\n**Role:** `lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| emails | string[] | ya | Daftar email (maks 200) |\n\n**Sukses `data`:** `{ invited, alreadyInvited, invalid }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emails\": [\n    \"asprak1@example.com\",\n    \"asprak2@example.com\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"emails\": [\n    \"asprak1@example.com\",\n    \"asprak2@example.com\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/inviteAssistants",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "inviteAssistants"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"invited\": [\n      \"asprak1@example.com\"\n    ],\n    \"alreadyInvited\": 1,\n    \"invalid\": []\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Lab (Aslab)",
+      "description": "Manajemen data laboratorium.",
+      "item": [
+        {
+          "name": "POST /importLab",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/importLab",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "importLab"
+              ]
+            },
+            "description": "Buat atau perbarui lab (upsert by `name + building`).\n**Role:** `lab_assistant`.\n\n**Body `input`**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| name | string | ya | Nama lab (<=160) |\n| building | string | ya | Gedung (<=160) |\n| description | string | tidak | Deskripsi (<=1000) |\n| latitude | number | ya | -90..90 |\n| longitude | number | ya | -180..180 |\n| radiusMeters | integer | ya | 10..500 |\n| isActive | boolean | ya | Status aktif |\n\n**Sukses `data`:** `{ labId }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"input\": {\n    \"name\": \"Lab Informatika D\",\n    \"building\": \"Gedung Teknik\",\n    \"description\": \"Lantai 2\",\n    \"latitude\": -6.2,\n    \"longitude\": 106.816666,\n    \"radiusMeters\": 50,\n    \"isActive\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"input\": {\n    \"name\": \"Lab Informatika D\",\n    \"building\": \"Gedung Teknik\",\n    \"description\": \"Lantai 2\",\n    \"latitude\": -6.2,\n    \"longitude\": 106.816666,\n    \"radiusMeters\": 50,\n    \"isActive\": true\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/importLab",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "importLab"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"labId\": \"lab_1\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /deleteLabSafely",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/deleteLabSafely",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "deleteLabSafely"
+              ]
+            },
+            "description": "Hapus lab yang belum dipakai sesi/kelas. Jika masih dipakai, gagal dengan reason `lab_in_use`.\n**Role:** `lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| labId | string | ya | ID lab |\n\n**Sukses `data`:** `{ ok: true }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"labId\": \"{{labId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"labId\": \"{{labId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/deleteLabSafely",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "deleteLabSafely"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"ok\": true\n  }\n}"
+            },
+            {
+              "name": "409 lab_in_use",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"labId\": \"{{labId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/deleteLabSafely",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "deleteLabSafely"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": false,\n  \"reason\": \"lab_in_use\",\n  \"message\": \"Lab masih tercatat pada sesi atau kelas. Nonaktifkan untuk menjaga riwayat.\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Pembayaran Denda (Midtrans)",
+      "description": "Checkout dan sinkronisasi status pembayaran denda.",
+      "item": [
+        {
+          "name": "POST /createFineCheckout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/createFineCheckout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "createFineCheckout"
+              ]
+            },
+            "description": "Buat transaksi pembayaran denda via Midtrans Snap (sandbox). Idempoten untuk transaksi pending aktif.\n**Role:** `student` pemilik denda.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| fineId | string | ya | ID denda |\n\n**Sukses `data`:** `{ ok: true, orderId, redirectUrl }`.\n\n**Catatan:** butuh `MIDTRANS_SERVER_KEY` di server. Redirect finish URL: `ppkmobile://payment-finish`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fineId\": \"{{fineId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fineId\": \"{{fineId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/createFineCheckout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "createFineCheckout"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"ok\": true,\n    \"orderId\": \"fine_xxx_123\",\n    \"redirectUrl\": \"https://app.sandbox.midtrans.com/snap/v4/redirection/...\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /syncFinePayment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/syncFinePayment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "syncFinePayment"
+              ]
+            },
+            "description": "Minta server cek ulang status resmi transaksi ke Midtrans (bukan percaya client). Dipanggil saat user kembali dari halaman pembayaran.\n**Role:** `student` pemilik denda.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| fineId | string | ya | ID denda |\n\n**Sukses `data`:** `{ ok: true, fineStatus }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fineId\": \"{{fineId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fineId\": \"{{fineId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/syncFinePayment",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "syncFinePayment"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"ok\": true,\n    \"fineStatus\": \"paid\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /webhooks/midtrans",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/midtrans",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "midtrans"
+              ]
+            },
+            "description": "Webhook notifikasi dari Midtrans.\n\n**Auth:** TIDAK pakai Bearer user. Diverifikasi dengan signature Midtrans (`signature_key`). Request ini di level request diset **No Auth** (override collection).\n\n**Body:** payload JSON dari Midtrans. Server mengabaikan isi status dari body dan selalu fetch status resmi ke Midtrans API.\n\n**Respons sukses:** `{ \"ok\": true }`.\n**Signature salah:** `403 { \"ok\": false, \"reason\": \"invalid_signature\" }`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"status_code\": \"200\",\n  \"gross_amount\": \"10000.00\",\n  \"signature_key\": \"<midtrans-signature>\",\n  \"transaction_status\": \"settlement\",\n  \"fraud_status\": \"accept\",\n  \"payment_type\": \"qris\",\n  \"transaction_id\": \"<midtrans-transaction-id>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"status_code\": \"200\",\n  \"gross_amount\": \"10000.00\",\n  \"signature_key\": \"<midtrans-signature>\",\n  \"transaction_status\": \"settlement\",\n  \"fraud_status\": \"accept\",\n  \"payment_type\": \"qris\",\n  \"transaction_id\": \"<midtrans-transaction-id>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/webhooks/midtrans",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "webhooks",
+                    "midtrans"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true\n}"
+            },
+            {
+              "name": "403 invalid_signature",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"status_code\": \"200\",\n  \"gross_amount\": \"10000.00\",\n  \"signature_key\": \"<midtrans-signature>\",\n  \"transaction_status\": \"settlement\",\n  \"fraud_status\": \"accept\",\n  \"payment_type\": \"qris\",\n  \"transaction_id\": \"<midtrans-transaction-id>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/webhooks/midtrans",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "webhooks",
+                    "midtrans"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": false,\n  \"reason\": \"invalid_signature\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Analytics (Aslab)",
+      "description": "Rekap presensi untuk Aslab.",
+      "item": [
+        {
+          "name": "POST /getAslabAttendanceAnalytics",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/getAslabAttendanceAnalytics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "getAslabAttendanceAnalytics"
+              ]
+            },
+            "description": "Rekap presensi aslab untuk rentang waktu.\n**Role:** `lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| fromIso | string | ya | ISO 8601 UTC, awal rentang |\n| toIso | string | ya | ISO 8601 UTC, akhir rentang (> fromIso, maks 40 hari) |\n\n**Sukses `data`:** objek analytics (`buildAslabAnalytics`: summary, points, session rows, dll).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromIso\": \"2026-11-01T00:00:00.000Z\",\n  \"toIso\": \"2026-12-11T00:00:00.000Z\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fromIso\": \"2026-11-01T00:00:00.000Z\",\n  \"toIso\": \"2026-12-11T00:00:00.000Z\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/getAslabAttendanceAnalytics",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "getAslabAttendanceAnalytics"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"summary\": {},\n    \"points\": [],\n    \"sessions\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /getAslabAttendanceRoster",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "description": "Body JSON."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/getAslabAttendanceRoster",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "getAslabAttendanceRoster"
+              ]
+            },
+            "description": "Daftar presensi/izin per sesi.\n**Role:** `lab_assistant`.\n\n**Body**\n| Field | Type | Wajib | Keterangan |\n|---|---|---:|---|\n| sessionId | string | ya | ID sesi |\n\n**Sukses `data`:** `{ session: {id, courseName, groupName, lab, startsAt, endsAt, status}, ...roster }`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sessionId\": \"{{sessionId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/getAslabAttendanceRoster",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "getAslabAttendanceRoster"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"ok\": true,\n  \"data\": {\n    \"session\": {\n      \"id\": \"session_123\",\n      \"courseName\": \"Praktikum PPK\",\n      \"groupName\": \"A\",\n      \"lab\": \"Lab Informatika D\",\n      \"startsAt\": \"2026-12-11T01:00:00.000Z\",\n      \"endsAt\": \"2026-12-11T03:00:00.000Z\",\n      \"status\": \"open\"\n    },\n    \"attendees\": [],\n    \"leaves\": []\n  }\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
